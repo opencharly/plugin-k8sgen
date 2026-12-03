@@ -33,6 +33,21 @@ func generateFromClusterBody(t *testing.T, body string, deploy spec.Deploy) map[
 	return out
 }
 
+// only returns the one mapping a generated list holds, and fails the test with the list named
+// when the list is absent, holds another count, or holds a non-mapping.
+func only(t *testing.T, what string, v any) map[string]any {
+	t.Helper()
+	l, ok := v.([]any)
+	if !ok || len(l) != 1 {
+		t.Fatalf("%s = %v, want a list of exactly one mapping", what, v)
+	}
+	m, ok := l[0].(map[string]any)
+	if !ok {
+		t.Fatalf("%s[0] = %v, want a mapping", what, l[0])
+	}
+	return m
+}
+
 func dig(m map[string]any, path ...string) any {
 	var cur any = m
 	for _, k := range path {
@@ -76,17 +91,17 @@ func TestGenerateTree_ClusterPolicy(t *testing.T) {
 	if pod == nil {
 		t.Fatalf("no pod spec in base/deployment.yaml: %v", docs["base/deployment.yaml"])
 	}
-	c0, _ := pod["containers"].([]any)[0].(map[string]any)
+	c0 := only(t, "containers", pod["containers"])
 	if c0["imagePullPolicy"] != "IfNotPresent" {
 		t.Errorf("imagePullPolicy = %v, want IfNotPresent", c0["imagePullPolicy"])
 	}
-	if s, _ := pod["imagePullSecrets"].([]any); len(s) != 1 || dig(s[0].(map[string]any), "name") != "lab-registry" {
+	if dig(only(t, "imagePullSecrets", pod["imagePullSecrets"]), "name") != "lab-registry" {
 		t.Errorf("imagePullSecrets = %v, want [lab-registry]", pod["imagePullSecrets"])
 	}
 	if pod["priorityClassName"] != "batch" {
 		t.Errorf("priorityClassName = %v, want batch", pod["priorityClassName"])
 	}
-	if tol, _ := pod["tolerations"].([]any); len(tol) != 1 || dig(tol[0].(map[string]any), "key") != "dedicated" {
+	if dig(only(t, "tolerations", pod["tolerations"]), "key") != "dedicated" {
 		t.Errorf("tolerations = %v, want the one authored toleration", pod["tolerations"])
 	}
 	if dig(pod, "nodeSelector", "os") != "linux" {
@@ -114,9 +129,8 @@ func TestGenerateTree_ClusterPolicy(t *testing.T) {
 	if got := dig(ing, "metadata", "annotations", "cert-manager.io/cluster-issuer"); got != "letsencrypt" {
 		t.Errorf("cluster-issuer annotation = %v, want letsencrypt (ingress.issuer)", got)
 	}
-	rules, _ := dig(ing, "spec", "rules").([]any)
-	paths, _ := dig(rules[0].(map[string]any), "http", "paths").([]any)
-	if pt := dig(paths[0].(map[string]any), "pathType"); pt != "Prefix" {
+	rule := only(t, "ingress rules", dig(ing, "spec", "rules"))
+	if pt := dig(only(t, "ingress paths", dig(rule, "http", "paths")), "pathType"); pt != "Prefix" {
 		t.Errorf("pathType = %v, want Prefix", pt)
 	}
 
@@ -124,8 +138,7 @@ func TestGenerateTree_ClusterPolicy(t *testing.T) {
 	if dig(kz, "commonAnnotations", "owner") != "charly" {
 		t.Errorf("commonAnnotations = %v, want owner=charly (annotation)", kz["commonAnnotations"])
 	}
-	labels, _ := kz["labels"].([]any)
-	if len(labels) != 1 || dig(labels[0].(map[string]any), "pairs", "team") != "lab" {
+	if dig(only(t, "kustomization labels", kz["labels"]), "pairs", "team") != "lab" {
 		t.Errorf("labels = %v, want team=lab among the pairs (label)", kz["labels"])
 	}
 }

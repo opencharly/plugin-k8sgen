@@ -114,7 +114,7 @@ func TestCheckToProbe_NilAndEmpty(t *testing.T) {
 // TestCheckToProbe_HTTPPriority documents the priority order: HTTP (read from
 // plugin_input) wins over Addr/File/Command when multiple are set (no real check carries
 // more than one verb after validation, but the function is robust). file/addr are plugin
-// verbs now (one plugin per op), so the residual cross-field case is HTTP vs the Command
+// verbs (one plugin per op), so the residual cross-field case is HTTP vs the Command
 // modifier.
 func TestCheckToProbe_HTTPPriority(t *testing.T) {
 	got := checkToProbe(&spec.Op{Plugin: "http", PluginInput: map[string]any{"http": "http://example.com:80/health"}, Command: "test -e /etc/ready"})
@@ -125,9 +125,8 @@ func TestCheckToProbe_HTTPPriority(t *testing.T) {
 
 // TestGenerateTree_Shape is the C8/M13 carve-out safety net: a representative input
 // (Deployment workload with ports, env, storage, and an ingress host) generates the
-// expected relative-pathed file set, and the key doc fields survive the port
-// (Deployment spec.replicas, container image == ImageRef, podSecurityContext
-// runAsUser == UID). Proves the moved generator still produces correct manifests.
+// expected relative-pathed file set, and the key doc fields are right (Deployment
+// spec.replicas, container image == ImageRef, podSecurityContext runAsUser == UID).
 func TestGenerateTree_Shape(t *testing.T) {
 	cluster := clusterSpec{}
 	cluster.Ingress.Name = "traefik"

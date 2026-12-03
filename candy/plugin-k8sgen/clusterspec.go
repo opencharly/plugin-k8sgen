@@ -49,7 +49,7 @@ type clusterStorage struct {
 }
 
 // genInput is the plugin's own view of the generation request: the contract wire
-// (spec.KubernetesGenInput, embedded so the JSON decodes exactly as it always has) plus the
+// (spec.KubernetesGenInput, embedded so the JSON decodes exactly as the wire) plus the
 // cluster body decoded into clusterSpec. The kernel sends the cluster OPAQUELY in
 // `cluster_raw`; this plugin owns the decode, so no contract type is needed for it.
 type genInput struct {

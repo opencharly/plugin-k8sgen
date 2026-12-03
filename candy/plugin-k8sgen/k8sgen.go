@@ -58,11 +58,11 @@ func GenerateTree(in genInput) (spec.KubernetesGenReply, error) {
 	if in.DeploymentName == "" {
 		return reply, fmt.Errorf("deployment name is required")
 	}
-	// NOTE: the Cluster-required guard lives in the in-core shim
-	// (GenerateKubernetesKustomize), which still holds a pointer it can nil-check. Here the
-	// cluster arrives as this plugin's own value (genInput.cluster), decoded from the opaque
-	// `cluster_raw` body (Cutover K); opencharly/spec#304 unit 5 removed the contract's typed
-	// wire for it, so this plugin is the only reader of the authored shape.
+	// NOTE: the cluster-required guard lives in the caller (candy/plugin-kube's
+	// materializeKustomize refuses an empty cluster body). Here the cluster arrives as this
+	// plugin's own value (genInput.cluster), decoded from the opaque `cluster_raw` body; the
+	// contract carries no typed wire for it, so this plugin is the only reader of the
+	// authored shape.
 
 	overlayName := in.Instance
 	if overlayName == "" {
@@ -630,8 +630,6 @@ func accessMode(access string) string {
 		return "ReadOnlyMany"
 	case "many-writers":
 		return "ReadWriteMany"
-	case "single-writer":
-		return "ReadWriteOnce"
 	}
 	return "ReadWriteOnce"
 }
@@ -825,16 +823,16 @@ func checkToProbe(c *spec.Op) map[string]any {
 	if c == nil {
 		return nil
 	}
-	// http / addr are observe-only verbs extracted to builtin plugin units, so their
-	// discriminator now rides plugin_input (op.HTTP / op.Addr left #Op). Read it via
-	// pluginInputStr so a migrated `plugin: http` / `plugin: addr` check step still
-	// generates the httpGet / tcpSocket probe (else the probe would silently vanish).
+	// http / addr are observe-only verbs served by builtin plugin units, so their
+	// discriminator rides plugin_input (#Op carries no HTTP / Addr field). Read it via
+	// pluginInputStr so a `plugin: http` / `plugin: addr` check step generates the
+	// httpGet / tcpSocket probe (else the probe would silently vanish).
 	httpURL := c.PluginInputStr("http")
 	addrTarget := c.PluginInputStr("addr")
-	// `file` is a plugin verb now — its path rides plugin_input (the file-exclusive
-	// discriminator left #Op into #FileInput).
+	// `file` is a plugin verb — its path rides plugin_input (the file-exclusive
+	// discriminator lives in #FileInput, not #Op).
 	fileTarget := c.PluginInputStr("file")
-	// `command` is a plugin verb now — its body rides plugin_input (with a literal
+	// `command` is a plugin verb — its body rides plugin_input (with a literal
 	// Op.Command fallback for a directly-constructed probe Op).
 	cmdStr := c.Command
 	if cmdStr == "" {
@@ -844,7 +842,7 @@ func checkToProbe(c *spec.Op) map[string]any {
 	case httpURL != "":
 		probe := map[string]any{}
 		// HTTP url shape: scheme://host:port/path. We extract path+port
-		// best-effort; on parse failure we still emit httpGet with the
+		// best-effort; on parse failure we emit httpGet with the
 		// raw string under "path" so the manifest is recognisable.
 		path, port, host := parseHTTPForProbe(httpURL)
 		probe["path"] = path
