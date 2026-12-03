@@ -130,7 +130,7 @@ func TestCheckToProbe_HTTPPriority(t *testing.T) {
 // runAsUser == UID). Proves the moved generator still produces correct manifests.
 func TestGenerateTree_Shape(t *testing.T) {
 	cluster := clusterSpec{}
-	cluster.Ingress.Enabled = true
+	cluster.Ingress.Name = "traefik"
 	in := spec.KubernetesGenInput{
 		DeploymentName: "web",
 		ImageRef:       "registry.example.com/web:v1",

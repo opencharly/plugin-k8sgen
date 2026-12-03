@@ -45,7 +45,7 @@ func TestServedSchemaSplicesOntoBase(t *testing.T) {
 	if def.Err() != nil {
 		t.Fatalf("base ++ plugin does not define #K8sgenPlugin: %v", def.Err())
 	}
-	if _, err := def.Struct(); err != nil {
+	if _, err := def.Fields(); err != nil {
 		t.Fatalf("#K8sgenPlugin is not a struct after the splice: %v", err)
 	}
 }
