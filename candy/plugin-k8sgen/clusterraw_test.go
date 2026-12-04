@@ -11,14 +11,14 @@ import (
 	"github.com/opencharly/spec/spec"
 )
 
-// TestInvoke_DecodesClusterRaw covers the kubernetes substrate-value de-type (Cutover K):
-// the kernel ships the cluster body OPAQUELY in ClusterRaw and the plugin must decode it into
-// its OWN view (clusterspec.go) before generating — opencharly/spec#304 unit 5 moved the
-// authored shape out of the contract, so no contract type is in the path. deployNamespace
-// reads that view's DefaultNamespace, so without the decode the overlay carries no namespace
-// and this fails.
+// TestInvoke_DecodesClusterRaw covers the kubernetes substrate value: the kernel ships the
+// cluster body OPAQUELY in ClusterRaw and the plugin must decode it into its OWN view
+// (clusterspec.go) before generating — the authored shape lives in plugin-substrate's CUE
+// module, so no contract type is in the path. deployNamespace
+// reads that view's `default.placement.namespace`, so without the decode the overlay carries no
+// namespace and this fails.
 func TestInvoke_DecodesClusterRaw(t *testing.T) {
-	clusterBody := []byte(`{"box":"app","default_namespace":"myns"}`)
+	clusterBody := []byte(`{"box":"app","default":{"placement":{"namespace":"myns"}}}`)
 	params, err := json.Marshal(spec.KubernetesGenInput{
 		DeploymentName: "app",
 		ImageRef:       "registry/app:1",
@@ -32,6 +32,6 @@ func TestInvoke_DecodesClusterRaw(t *testing.T) {
 		t.Fatalf("Invoke: %v", err)
 	}
 	if !strings.Contains(string(reply.GetResultJson()), "myns") {
-		t.Errorf("generated tree did not use ClusterRaw.DefaultNamespace %q: %s", "myns", reply.GetResultJson())
+		t.Errorf("generated tree did not use the cluster's default placement namespace %q: %s", "myns", reply.GetResultJson())
 	}
 }

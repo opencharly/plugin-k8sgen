@@ -18,6 +18,7 @@ import (
 	"fmt"
 	"maps"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -57,11 +58,11 @@ func GenerateTree(in genInput) (spec.KubernetesGenReply, error) {
 	if in.DeploymentName == "" {
 		return reply, fmt.Errorf("deployment name is required")
 	}
-	// NOTE: the Cluster-required guard lives in the in-core shim
-	// (GenerateKubernetesKustomize), which still holds a pointer it can nil-check. Here the
-	// cluster arrives as this plugin's own value (genInput.cluster), decoded from the opaque
-	// `cluster_raw` body (Cutover K); opencharly/spec#304 unit 5 removed the contract's typed
-	// wire for it, so this plugin is the only reader of the authored shape.
+	// NOTE: the cluster-required guard lives in the caller (candy/plugin-kube's
+	// materializeKustomize refuses an empty cluster body). Here the cluster arrives as this
+	// plugin's own value (genInput.cluster), decoded from the opaque `cluster_raw` body; the
+	// contract carries no typed wire for it, so this plugin is the only reader of the
+	// authored shape.
 
 	overlayName := in.Instance
 	if overlayName == "" {
@@ -141,7 +142,7 @@ func GenerateTree(in genInput) (spec.KubernetesGenReply, error) {
 			"includeSelectors": true,
 		}}
 	}
-	if annotations := in.cluster.Defaults.Annotations; len(annotations) > 0 {
+	if annotations := in.cluster.Annotation; len(annotations) > 0 {
 		baseKustomization["commonAnnotations"] = annotations
 	}
 	if err := addFile("base/kustomization.yaml", baseKustomization, "kustomization"); err != nil {
@@ -354,7 +355,7 @@ func baseManifest(apiVersion, kind string, opts genInput, spec any) map[string]a
 
 func mergedLabels(opts genInput) map[string]string {
 	out := map[string]string{"app": opts.DeploymentName}
-	maps.Copy(out, opts.cluster.Defaults.Labels)
+	maps.Copy(out, opts.cluster.Label)
 	return out
 }
 
@@ -362,8 +363,8 @@ func deployNamespace(opts genInput) string {
 	if deployKnobs := opts.Deploy.Deploy; deployKnobs != nil && deployKnobs.Namespace != "" {
 		return deployKnobs.Namespace
 	}
-	if opts.cluster.DefaultNamespace != "" {
-		return opts.cluster.DefaultNamespace
+	if ns := opts.cluster.Default.Placement.Namespace; ns != "" {
+		return string(ns)
 	}
 	return ""
 }
@@ -378,9 +379,9 @@ func generatePodSpec(opts genInput) map[string]any {
 		"image": opts.ImageRef,
 	}
 
-	// Image pull policy from cluster profile.
-	if opts.cluster.ImageDefault.PullPolicy != "" {
-		container["imagePullPolicy"] = opts.cluster.ImageDefault.PullPolicy
+	// Image pull policy from the cluster's default placement.
+	if pp := opts.cluster.Default.Placement.PullPolicy; pp != "" {
+		container["imagePullPolicy"] = pp
 	}
 
 	// Container ports from capabilities.Ports
@@ -428,28 +429,37 @@ func generatePodSpec(opts genInput) map[string]any {
 	}
 
 	// Image pull secrets
-	if len(opts.cluster.ImageDefault.PullSecrets) > 0 {
-		refs := make([]map[string]any, 0, len(opts.cluster.ImageDefault.PullSecrets))
-		for _, s := range opts.cluster.ImageDefault.PullSecrets {
-			refs = append(refs, map[string]any{"name": s})
+	if secrets := opts.cluster.Default.Placement.PullSecret; len(secrets) > 0 {
+		refs := make([]map[string]any, 0, len(secrets))
+		for _, s := range secrets {
+			refs = append(refs, map[string]any{"name": string(s)})
 		}
 		podSpec["imagePullSecrets"] = refs
 	}
 
-	// Pod-level security context from cluster profile admission policy.
+	// Pod-level security context from the cluster's admission policy.
 	if sc := podSecurityContext(opts); len(sc) > 0 {
 		podSpec["securityContext"] = sc
 	}
 
-	// Priority class / tolerations / node selector from cluster defaults.
-	if pc := opts.cluster.PodDefault.PriorityClass; pc != "" {
-		podSpec["priorityClassName"] = pc
+	// Priority class / tolerations / node selector from the cluster's default placement.
+	placement := opts.cluster.Default.Placement
+	if pc := placement.Priority; pc != "" {
+		podSpec["priorityClassName"] = string(pc)
 	}
-	if tol := opts.cluster.PodDefault.Tolerations; len(tol) > 0 {
-		podSpec["tolerations"] = tol
+	if tol := placement.Toleration; len(tol) > 0 {
+		tolerations := make([]map[string]any, 0, len(tol))
+		for _, t := range tol {
+			tolerations = append(tolerations, map[string]any(t))
+		}
+		podSpec["tolerations"] = tolerations
 	}
-	if ns := opts.cluster.PodDefault.NodeSelector; len(ns) > 0 {
-		podSpec["nodeSelector"] = ns
+	if sel := placement.NodeSelector; len(sel) > 0 {
+		nodeSelector := make(map[string]string, len(sel))
+		for k, v := range sel {
+			nodeSelector[k] = string(v)
+		}
+		podSpec["nodeSelector"] = nodeSelector
 	}
 
 	// Restart policy (only meaningful on Pod/Job).
@@ -482,7 +492,7 @@ func podSecurityContext(opts genInput) map[string]any {
 		out["runAsGroup"] = opts.GID
 		out["fsGroup"] = opts.GID
 	}
-	if opts.cluster.AdmissionPolicy == "restricted" {
+	if slices.Contains(opts.cluster.AdmissionPolicy, "restricted") {
 		out["runAsNonRoot"] = true
 		out["seccompProfile"] = map[string]any{"type": "RuntimeDefault"}
 	}
@@ -603,35 +613,23 @@ func generateResources(d spec.Deploy) map[string]any {
 // Storage / PVC / Volumes.
 // -----------------------------------------------------------------------------
 
-func storageClass(cluster clusterSpec, hint string) string {
-	switch hint {
-	case "fast":
-		if cluster.Storage.ClassFast != "" {
-			return cluster.Storage.ClassFast
-		}
-	case "cheap":
-		if cluster.Storage.ClassCheap != "" {
-			return cluster.Storage.ClassCheap
-		}
-	case "encrypted":
-		if cluster.Storage.ClassEncrypted != "" {
-			return cluster.Storage.ClassEncrypted
-		}
+// storageClass is the storage provisioner a claim uses: the placement's `storage`, else the
+// cluster's own `storage.name`.
+func storageClass(cluster clusterSpec) string {
+	if sc := cluster.Default.Placement.Storage; sc != "" {
+		return string(sc)
 	}
-	return cluster.Storage.ClassDefault
+	return cluster.Storage.Name
 }
 
-func accessMode(cluster clusterSpec, access string) string {
+// accessMode is the PVC access mode a claim asks for: the workload's own access hint, else
+// ReadWriteOnce.
+func accessMode(access string) string {
 	switch access {
 	case "many-readers":
 		return "ReadOnlyMany"
 	case "many-writers":
 		return "ReadWriteMany"
-	case "single-writer":
-		return "ReadWriteOnce"
-	}
-	if cluster.Storage.AccessModeDefault != "" {
-		return cluster.Storage.AccessModeDefault
 	}
 	return "ReadWriteOnce"
 }
@@ -640,7 +638,7 @@ func generatePVCs(opts genInput) []map[string]any {
 	out := make([]map[string]any, 0, len(opts.Deploy.Storage))
 	for _, s := range opts.Deploy.Storage {
 		spc := map[string]any{
-			"accessModes": []string{accessMode(opts.cluster, s.Access)},
+			"accessModes": []string{accessMode(s.Access)},
 		}
 		size := s.Size
 		if size == "" {
@@ -649,7 +647,7 @@ func generatePVCs(opts genInput) []map[string]any {
 		spc["resources"] = map[string]any{
 			"requests": map[string]any{"storage": size},
 		}
-		if sc := storageClass(opts.cluster, s.ClassHint); sc != "" {
+		if sc := storageClass(opts.cluster); sc != "" {
 			spc["storageClassName"] = sc
 		}
 		pvcOpts := opts
@@ -664,7 +662,7 @@ func generateVolumeClaimTemplates(opts genInput) []map[string]any {
 	out := make([]map[string]any, 0, len(opts.Deploy.Storage))
 	for _, s := range opts.Deploy.Storage {
 		spc := map[string]any{
-			"accessModes": []string{accessMode(opts.cluster, s.Access)},
+			"accessModes": []string{accessMode(s.Access)},
 		}
 		size := s.Size
 		if size == "" {
@@ -673,7 +671,7 @@ func generateVolumeClaimTemplates(opts genInput) []map[string]any {
 		spc["resources"] = map[string]any{
 			"requests": map[string]any{"storage": size},
 		}
-		if sc := storageClass(opts.cluster, s.ClassHint); sc != "" {
+		if sc := storageClass(opts.cluster); sc != "" {
 			spc["storageClassName"] = sc
 		}
 		out = append(out, map[string]any{
@@ -726,14 +724,10 @@ func generateIngress(opts genInput) map[string]any {
 	if expose == nil || expose.Host == "" {
 		return nil
 	}
-	if !opts.cluster.Ingress.Enabled {
-		return nil // cluster profile opts out of ingress generation
+	if opts.cluster.Ingress.Name == "" {
+		return nil // the cluster names no ingress provisioner, so it generates no Ingress
 	}
 
-	pathType := opts.cluster.Ingress.PathTypeDefault
-	if pathType == "" {
-		pathType = "Prefix"
-	}
 	path := expose.Path
 	if path == "" {
 		path = "/"
@@ -746,7 +740,7 @@ func generateIngress(opts genInput) map[string]any {
 			"paths": []any{
 				map[string]any{
 					"path":     path,
-					"pathType": pathType,
+					"pathType": "Prefix",
 					"backend": map[string]any{
 						"service": map[string]any{
 							"name": opts.DeploymentName,
@@ -761,9 +755,7 @@ func generateIngress(opts genInput) map[string]any {
 	spc := map[string]any{
 		"rules": []any{rule},
 	}
-	if opts.cluster.Ingress.Class != "" {
-		spc["ingressClassName"] = opts.cluster.Ingress.Class
-	}
+	spc["ingressClassName"] = opts.cluster.Ingress.Name
 	if expose.TLS {
 		spc["tls"] = []any{
 			map[string]any{
@@ -779,9 +771,9 @@ func generateIngress(opts genInput) map[string]any {
 	if labels := mergedLabels(opts); len(labels) > 0 {
 		meta["labels"] = labels
 	}
-	if expose.TLS && opts.cluster.Ingress.CertIssuer != "" {
+	if expose.TLS && opts.cluster.Ingress.Issuer != "" {
 		meta["annotations"] = map[string]string{
-			"cert-manager.io/cluster-issuer": opts.cluster.Ingress.CertIssuer,
+			"cert-manager.io/cluster-issuer": opts.cluster.Ingress.Issuer,
 		}
 	}
 	return map[string]any{
@@ -831,16 +823,16 @@ func checkToProbe(c *spec.Op) map[string]any {
 	if c == nil {
 		return nil
 	}
-	// http / addr are observe-only verbs extracted to builtin plugin units, so their
-	// discriminator now rides plugin_input (op.HTTP / op.Addr left #Op). Read it via
-	// pluginInputStr so a migrated `plugin: http` / `plugin: addr` check step still
-	// generates the httpGet / tcpSocket probe (else the probe would silently vanish).
+	// http / addr are observe-only verbs served by builtin plugin units, so their
+	// discriminator rides plugin_input (#Op carries no HTTP / Addr field). Read it via
+	// pluginInputStr so a `plugin: http` / `plugin: addr` check step generates the
+	// httpGet / tcpSocket probe (else the probe would silently vanish).
 	httpURL := c.PluginInputStr("http")
 	addrTarget := c.PluginInputStr("addr")
-	// `file` is a plugin verb now — its path rides plugin_input (the file-exclusive
-	// discriminator left #Op into #FileInput).
+	// `file` is a plugin verb — its path rides plugin_input (the file-exclusive
+	// discriminator lives in #FileInput, not #Op).
 	fileTarget := c.PluginInputStr("file")
-	// `command` is a plugin verb now — its body rides plugin_input (with a literal
+	// `command` is a plugin verb — its body rides plugin_input (with a literal
 	// Op.Command fallback for a directly-constructed probe Op).
 	cmdStr := c.Command
 	if cmdStr == "" {
@@ -850,7 +842,7 @@ func checkToProbe(c *spec.Op) map[string]any {
 	case httpURL != "":
 		probe := map[string]any{}
 		// HTTP url shape: scheme://host:port/path. We extract path+port
-		// best-effort; on parse failure we still emit httpGet with the
+		// best-effort; on parse failure we emit httpGet with the
 		// raw string under "path" so the manifest is recognisable.
 		path, port, host := parseHTTPForProbe(httpURL)
 		probe["path"] = path

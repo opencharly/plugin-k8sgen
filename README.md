@@ -48,9 +48,7 @@ egress gate before the bytes hit disk. There is no authored `plugin:` step.
 ## Related
 
 - Owning skill: `/charly-kubernetes:kubernetes` — the Kubernetes deploy surface
-  and Kustomize generation. This candy carries no `skill:` entity of its own; the
-  gap is tracked in
-  [opencharly/opencharly#291](https://github.com/opencharly/opencharly/issues/291).
+  and Kustomize generation. This candy carries no `skill:` entity of its own.
 - `/charly-internals:egress` — the host-side egress gate the caller applies
   before the bytes hit disk.
 - `/charly-internals:plugin` — the plugin/provider model.

@@ -4,68 +4,54 @@ import "github.com/opencharly/spec/spec"
 
 // clusterspec.go — the plugin's OWN view of the `kubernetes:` cluster template.
 //
-// opencharly/spec#304 unit 5 moves the authored `#Kubernetes` body (and the Go type generated
-// from it) into the plugin that SERVES the kind, so this plugin can no longer borrow
-// `spec.Kubernetes` to read the cluster policy it generates against. The kernel already ships
-// the body OPAQUELY (Cutover K: `#KubernetesGenInput.cluster_raw`), and the contract's own note
-// says the decoder is this plugin — "the full cluster model rides opaquely in Raw and is
-// decoded by candy/plugin-k8sgen, never the kernel".
+// The authored `#Kubernetes` body (and the Go type generated from it) belongs to the plugin
+// that SERVES the kind, so this plugin has no `spec.Kubernetes` to read the cluster policy it
+// generates against. The kernel ships the body OPAQUELY (`#KubernetesGenInput.cluster_raw`),
+// and the contract's own note says the decoder is this plugin — "the full cluster model rides
+// opaquely in Raw and is decoded by candy/plugin-k8sgen, never the kernel".
 //
 // So this file carries exactly the fields the generator READS, with the authored JSON tags.
 // It is deliberately not a mirror of the whole body: a plugin that grows a field here is a
 // plugin that reads it, and anything else stays in the body, untyped by anybody.
 
-// clusterSpec is the cluster policy the Kustomize tree is generated against.
+// clusterSpec is the cluster policy the Kustomize tree is generated against: the fields of
+// DESIGN.cue's #KubernetesFields this generator reads (plugin-substrate's #ClusterPolicy).
 type clusterSpec struct {
-	DefaultNamespace string           `json:"default_namespace"`
-	AdmissionPolicy  string           `json:"admission_policy"`
-	Defaults         clusterDefaults  `json:"defaults"`
-	ImageDefault     imageDefaults    `json:"image_default"`
-	Ingress          ingressDefaults  `json:"ingress"`
-	Storage          storageDefaults  `json:"storage"`
-	PodDefault       podDefaultPolicy `json:"pod_default"`
+	// AdmissionPolicy is the list of policy names the cluster enforces on admission.
+	AdmissionPolicy []string `json:"admission_policy"`
+	// Default is the cluster's `default:` (#NodeDefault): the placement its workloads take where
+	// they name none (D-DEP-1).
+	Default clusterDefault `json:"default"`
+	// Ingress is the ingress provisioner and its cert issuer; naming the provisioner is what
+	// makes the cluster generate an Ingress.
+	Ingress clusterIngress `json:"ingress"`
+	// Storage is the storage provisioner a claim gets when it names none.
+	Storage clusterStorage `json:"storage"`
+	// Label and Annotation are added to every object the cluster applies.
+	Label      map[string]string `json:"label"`
+	Annotation map[string]string `json:"annotation"`
 }
 
-// clusterDefaults carries the labels/annotations every generated object inherits.
-type clusterDefaults struct {
-	Labels      map[string]string `json:"labels"`
-	Annotations map[string]string `json:"annotations"`
+// clusterDefault is the part of the cluster's #NodeDefault this generator reads.
+type clusterDefault struct {
+	Placement spec.Placement `json:"placement"`
 }
 
-// imageDefaults carries the container image policy.
-type imageDefaults struct {
-	PullPolicy  string   `json:"pull_policy"`
-	PullSecrets []string `json:"pull_secrets"`
+// clusterIngress is #ClusterIngress.
+type clusterIngress struct {
+	Name   string `json:"name"`
+	Issuer string `json:"issuer"`
 }
 
-// ingressDefaults carries the ingress policy.
-type ingressDefaults struct {
-	Enabled         bool   `json:"enabled"`
-	Class           string `json:"class"`
-	CertIssuer      string `json:"cert_issuer"`
-	PathTypeDefault string `json:"path_type_default"`
-}
-
-// storageDefaults carries the storage-class policy.
-type storageDefaults struct {
-	ClassDefault      string `json:"class_default"`
-	ClassCheap        string `json:"class_cheap"`
-	ClassEncrypted    string `json:"class_encrypted"`
-	ClassFast         string `json:"class_fast"`
-	AccessModeDefault string `json:"access_mode_default"`
-}
-
-// podDefaultPolicy carries the pod-level policy.
-type podDefaultPolicy struct {
-	PriorityClass string            `json:"priority_class"`
-	Tolerations   []map[string]any  `json:"tolerations"`
-	NodeSelector  map[string]string `json:"node_selector"`
+// clusterStorage is #ClusterStorage.
+type clusterStorage struct {
+	Name string `json:"name"`
 }
 
 // genInput is the plugin's own view of the generation request: the contract wire
-// (spec.KubernetesGenInput, embedded so the JSON decodes exactly as it always has) plus the
+// (spec.KubernetesGenInput, embedded so the JSON decodes exactly as the wire) plus the
 // cluster body decoded into clusterSpec. The kernel sends the cluster OPAQUELY in
-// `cluster_raw` (Cutover K); this plugin owns the decode, so no contract type is needed for it.
+// `cluster_raw`; this plugin owns the decode, so no contract type is needed for it.
 type genInput struct {
 	spec.KubernetesGenInput
 	cluster clusterSpec
