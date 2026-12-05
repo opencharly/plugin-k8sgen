@@ -2,6 +2,7 @@ package k8sgen
 
 import (
 	"encoding/json"
+	"strings"
 	"testing"
 
 	"github.com/opencharly/spec/spec"
@@ -71,7 +72,7 @@ func TestGenerateTree_ClusterPolicy(t *testing.T) {
 		"storage": {"name": "local-path"},
 		"ingress": {"name": "traefik", "issuer": "letsencrypt"},
 		"default": {"placement": {
-			"namespace": "demo", "pull_policy": "IfNotPresent", "pull_secret": ["lab-registry"],
+			"namespace": "demo", "pull_policy": "if_missing", "pull_secret": ["lab-registry"],
 			"priority": "batch", "node_selector": {"os": "linux"},
 			"toleration": [{"key": "dedicated", "operator": "Equal", "value": "lab", "effect": "NoSchedule"}]
 		}},
@@ -93,7 +94,7 @@ func TestGenerateTree_ClusterPolicy(t *testing.T) {
 	}
 	c0 := only(t, "containers", pod["containers"])
 	if c0["imagePullPolicy"] != "IfNotPresent" {
-		t.Errorf("imagePullPolicy = %v, want IfNotPresent", c0["imagePullPolicy"])
+		t.Errorf("imagePullPolicy = %v, want IfNotPresent (the native of if_missing)", c0["imagePullPolicy"])
 	}
 	if dig(only(t, "imagePullSecrets", pod["imagePullSecrets"]), "name") != "lab-registry" {
 		t.Errorf("imagePullSecrets = %v, want [lab-registry]", pod["imagePullSecrets"])
@@ -164,5 +165,30 @@ func TestGenerateTree_NoIngressWithoutProvisioner(t *testing.T) {
 	})
 	if _, ok := docs["base/ingress.yaml"]; ok {
 		t.Error("an Ingress was generated although the cluster names no ingress provisioner")
+	}
+}
+
+// TestGenerateTree_PullPolicyNative: the authored pull-policy word is the contract's, and the pod
+// spec carries the word's `native` row, Kubernetes' own policy name (spec `_pullPolicy`, D-NAME-3).
+// A value that is not a word of the table fails the generation instead of reaching the cluster.
+func TestGenerateTree_PullPolicyNative(t *testing.T) {
+	for word, native := range map[string]string{"always": "Always", "if_missing": "IfNotPresent", "never": "Never"} {
+		body := `{"box": "", "default": {"placement": {"pull_policy": "` + word + `"}}}`
+		docs := generateFromClusterBody(t, body, spec.Deploy{Deploy: &spec.KubernetesDeploy{Workload: "Deployment"}})
+		pod, _ := dig(docs["base/deployment.yaml"], "spec", "template", "spec").(map[string]any)
+		if got := only(t, "containers", pod["containers"])["imagePullPolicy"]; got != native {
+			t.Errorf("pull_policy %q: imagePullPolicy = %v, want %s", word, got, native)
+		}
+	}
+	var cluster clusterSpec
+	if err := json.Unmarshal([]byte(`{"box": "", "default": {"placement": {"pull_policy": "IfNotPresent"}}}`), &cluster); err != nil {
+		t.Fatalf("decode cluster body: %v", err)
+	}
+	_, err := GenerateTree(genInput{
+		KubernetesGenInput: spec.KubernetesGenInput{DeploymentName: "web", ImageRef: "registry/web:1"},
+		cluster:            cluster,
+	})
+	if err == nil || !strings.Contains(err.Error(), "default.placement.pull_policy") {
+		t.Errorf("a native name authored as the word: GenerateTree err = %v, want a default.placement.pull_policy error", err)
 	}
 }
