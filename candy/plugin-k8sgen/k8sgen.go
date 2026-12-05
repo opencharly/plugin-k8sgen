@@ -23,6 +23,7 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/opencharly/spec/climodel"
 	"github.com/opencharly/spec/spec"
 )
 
@@ -82,7 +83,10 @@ func GenerateTree(in genInput) (spec.KubernetesGenReply, error) {
 	// ---- Emit base resources ----
 	baseResources := []string{}
 
-	workload, workloadKind := generateWorkload(in)
+	workload, workloadKind, err := generateWorkload(in)
+	if err != nil {
+		return reply, err
+	}
 	if err := addFile("base/"+strings.ToLower(workloadKind)+".yaml", workload, "k8s_object"); err != nil {
 		return reply, err
 	}
@@ -255,9 +259,12 @@ func selectWorkloadKind(opts genInput) string {
 // Workload (Deployment / StatefulSet / DaemonSet / Job / CronJob / Pod).
 // -----------------------------------------------------------------------------
 
-func generateWorkload(opts genInput) (map[string]any, string) {
+func generateWorkload(opts genInput) (map[string]any, string, error) {
 	kind := selectWorkloadKind(opts)
-	podSpec := generatePodSpec(opts)
+	podSpec, err := generatePodSpec(opts)
+	if err != nil {
+		return nil, "", err
+	}
 
 	switch kind {
 	case "CronJob":
@@ -271,16 +278,16 @@ func generateWorkload(opts genInput) (map[string]any, string) {
 				},
 			},
 		}
-		return baseManifest("batch/v1", "CronJob", opts, spec), kind
+		return baseManifest("batch/v1", "CronJob", opts, spec), kind, nil
 	case "Job":
 		spec := map[string]any{
 			"template": map[string]any{
 				"spec": podSpec,
 			},
 		}
-		return baseManifest("batch/v1", "Job", opts, spec), kind
+		return baseManifest("batch/v1", "Job", opts, spec), kind, nil
 	case "Pod":
-		return baseManifest("v1", "Pod", opts, podSpec), kind
+		return baseManifest("v1", "Pod", opts, podSpec), kind, nil
 	case "DaemonSet":
 		spec := map[string]any{
 			"selector": map[string]any{
@@ -293,7 +300,7 @@ func generateWorkload(opts genInput) (map[string]any, string) {
 				"spec": podSpec,
 			},
 		}
-		return baseManifest("apps/v1", "DaemonSet", opts, spec), kind
+		return baseManifest("apps/v1", "DaemonSet", opts, spec), kind, nil
 	case "StatefulSet":
 		spec := map[string]any{
 			"serviceName": opts.DeploymentName + "-headless",
@@ -309,7 +316,7 @@ func generateWorkload(opts genInput) (map[string]any, string) {
 			},
 			"volumeClaimTemplates": generateVolumeClaimTemplates(opts),
 		}
-		return baseManifest("apps/v1", "StatefulSet", opts, spec), kind
+		return baseManifest("apps/v1", "StatefulSet", opts, spec), kind, nil
 	default: // Deployment
 		spec := map[string]any{
 			"replicas": effectiveReplicas(opts),
@@ -323,7 +330,7 @@ func generateWorkload(opts genInput) (map[string]any, string) {
 				"spec": podSpec,
 			},
 		}
-		return baseManifest("apps/v1", "Deployment", opts, spec), "Deployment"
+		return baseManifest("apps/v1", "Deployment", opts, spec), "Deployment", nil
 	}
 }
 
@@ -373,15 +380,21 @@ func deployNamespace(opts genInput) string {
 // Pod spec.
 // -----------------------------------------------------------------------------
 
-func generatePodSpec(opts genInput) map[string]any {
+func generatePodSpec(opts genInput) (map[string]any, error) {
 	container := map[string]any{
 		"name":  opts.DeploymentName,
 		"image": opts.ImageRef,
 	}
 
-	// Image pull policy from the cluster's default placement.
+	// Image pull policy from the cluster's default placement: the authored word is the contract's
+	// (`always | if_missing | never`), and Kubernetes takes the word's `native` row (D-NAME-3),
+	// read from the contract's own table.
 	if pp := opts.cluster.Default.Placement.PullPolicy; pp != "" {
-		container["imagePullPolicy"] = pp
+		native, err := climodel.Native("_pullPolicy", pp)
+		if err != nil {
+			return nil, fmt.Errorf("default.placement.pull_policy: %w", err)
+		}
+		container["imagePullPolicy"] = native
 	}
 
 	// Container ports from capabilities.Ports
@@ -480,7 +493,7 @@ func generatePodSpec(opts genInput) map[string]any {
 		podSpec["restartPolicy"] = rpClean
 	}
 
-	return podSpec
+	return podSpec, nil
 }
 
 func podSecurityContext(opts genInput) map[string]any {
