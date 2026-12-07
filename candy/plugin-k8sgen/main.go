@@ -19,8 +19,6 @@ import (
 //go:embed schema/*.cue
 var schemaFS embed.FS
 
-const calver = "2026.181.0001"
-
 // NewProvider builds the k8sgen provider.
 func NewProvider() pb.ProviderServer { return &provider{} }
 
@@ -30,7 +28,7 @@ func NewProvider() pb.ProviderServer { return &provider{} }
 // spec.KubernetesGenInput, not an authored plugin_input, so the schema DOCUMENTS the k8sgen
 // contract (no #*Input def).
 func NewMeta() pb.PluginMetaServer {
-	return sdk.NewMeta(calver,
+	return sdk.NewMeta(
 		[]sdk.ProvidedCapability{{Class: "verb", Word: "k8sgen"}},
 		schemaFS)
 }
