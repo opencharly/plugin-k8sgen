@@ -42,7 +42,7 @@ egress gate before the bytes hit disk. There is no authored `plugin:` step.
 - `candy/plugin-k8sgen/` — the plugin module: `main.go` (the `OpEmit` entry),
   `k8sgen.go` (`GenerateTree`), `schema/k8sgen.cue`, `cmd/serve/main.go`.
 - `candy/plugin-k8sgen/charly.yml` — the `plugin-k8sgen:` candy entity.
-- `charly.yml` — the root project manifest (`discover: candy`).
+- `charly.yml` — the root project manifest (`discover: candy`, `plugin:`).
 - `.github/workflows/tag-on-merge.yml` — the CalVer tag at every merge commit.
 
 ## Related

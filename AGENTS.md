@@ -3,8 +3,8 @@
 Standalone plugin repo for the Kustomize manifest generator (`verb:k8sgen`). The
 plugin is a Go module at `candy/plugin-k8sgen/` (module path
 `github.com/opencharly/plugin-k8sgen/candy/plugin-k8sgen`); the root
-`charly.yml` only declares `discover: candy` so the repo is a project and its
-candy is scanned.
+`charly.yml` declares `discover: candy`, so the repo is a project and
+its candy is scanned, and in `plugin:` the plugins its documents use.
 
 Canonical files:
 
